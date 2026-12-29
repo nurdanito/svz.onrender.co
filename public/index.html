@@ -1,0 +1,144 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Связь</title>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f8;--card:#fff;--ink:#14213d;--mute:#64708a;--blue:#2f4bdf;--green:#137a52;--red:#c22f3d;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1628;--card:#19233b;--ink:#eef1f8;--mute:#9aa6c2;--blue:#5269ee;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
+body{font:16px 'Golos Text',system-ui,sans-serif;background:var(--bg);color:var(--ink);height:100dvh}
+button,input{font:inherit;border:0;border-radius:10px;padding:11px 14px}
+input{background:var(--bg);color:var(--ink);min-width:0;width:100%}
+button{background:var(--blue);color:#fff;font-weight:600;cursor:pointer}
+.alt{background:transparent;color:var(--mute)}.green{background:var(--green)}.red{background:var(--red)}
+#auth{max-width:340px;margin:auto;padding:12vh 20px;display:grid;gap:10px}
+h1{font-size:64px;font-weight:800;color:var(--blue)}#err{color:var(--red)}
+#app{display:grid;grid-template-columns:260px 1fr;height:100%}
+aside{background:var(--card);padding:12px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+aside button{background:transparent;color:var(--ink);text-align:left}aside button.on{background:var(--blue);color:#fff}
+.live::after{content:' ●';color:#27b47a}.new{text-decoration:underline 3px var(--red)}
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;background:var(--card)}header b{flex:1;overflow:hidden;text-overflow:ellipsis}
+#list{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:min(75%,560px);align-self:flex-start;background:var(--card);padding:9px 13px;border-radius:16px 16px 16px 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--blue);color:#fff;border-radius:16px 16px 4px 16px}
+.m small{display:block;opacity:.75;font-size:12px}.m small button{background:none;color:inherit;padding:0 0 0 10px;font-size:12px;text-decoration:underline}
+#send{display:flex;gap:8px;padding:10px}#send input{background:var(--card)}
+#call{position:fixed;inset:0;background:#0f1628;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px}
+#remote{width:100%;max-height:65vh;min-height:0}#local{width:130px;border-radius:10px}
+@media(max-width:640px){#app{grid-template-columns:1fr;grid-template-rows:auto 1fr}aside{flex-direction:row;overflow-x:auto}aside button{white-space:nowrap}}
+</style></head><body>
+<form id="auth"><h1>Связь</h1><p>Переписка и звонки прямо в браузере.</p>
+<input id="name" placeholder="Имя" autocomplete="username" required>
+<input id="pass" type="password" placeholder="Пароль" autocomplete="current-password" required>
+<button value="login">Войти</button><button value="register" class="alt">Создать аккаунт</button><p id="err" role="alert"></p></form>
+<div id="app" hidden><aside id="side"></aside><main>
+<header><b id="title"></b><button id="audio" class="green">Звонок</button><button id="video" class="green">Видео</button><button id="out" class="alt">Выйти</button></header>
+<div id="list"></div><form id="send"><input id="text" placeholder="Сообщение" maxlength="2000" autocomplete="off"><button>Отправить</button></form></main></div>
+<div id="call" hidden><h2 id="who"></h2><video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video>
+<div><button id="accept" class="green">Ответить</button> <button id="hang" class="red">Завершить</button></div></div>
+<script>
+const $ = id => document.getElementById(id);
+let ws, me, peer = '', users = [], online = [], unread = new Set(), call = null;
+const tx = o => ws.readyState === 1 && ws.send(JSON.stringify(o));
+const store = v => { try { if (v === undefined) return localStorage.t; v ? localStorage.t = v : delete localStorage.t; } catch {} };
+let token = store();
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => token && tx({ t: 'resume', token });
+  ws.onclose = () => { stop(); setTimeout(connect, 2000); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'error') $('err').textContent = m.text;
+    if (m.t === 'logout') show(false);
+    if (m.t === 'auth') { me = m.name; token = m.token; store(token); show(true); open(peer); }
+    if (m.t === 'users') { users = m.all; online = m.online; side(); }
+    if (m.t === 'history' && m.peer === peer) { $('list').textContent = ''; m.list.forEach(add); }
+    if (m.t === 'msg') m.peer === peer ? add(m.msg) : (unread.add(m.peer), side());
+    if (m.t === 'del') document.querySelector(`[data-id="${CSS.escape(m.id)}"]`)?.remove();
+    if (m.t === 'sig') signal(m.from, m.data);
+    if (m.t === 'taken' && call?.id === m.id && !call.pc) stop();
+  };
+}
+function show(on) { $('auth').hidden = on; $('app').hidden = !on; if (!on) { token = ''; store(''); $('list').textContent = ''; } }
+function side() {
+  $('side').replaceChildren(...['', ...users.filter(u => u !== me)].map(u => {
+    const b = document.createElement('button');
+    b.textContent = u || 'Общий чат';
+    b.className = [u === peer && 'on', online.includes(u) && 'live', unread.has(u) && 'new'].filter(Boolean).join(' ');
+    b.onclick = () => open(u);
+    return b;
+  }));
+}
+function open(u) {
+  peer = u; unread.delete(u); side();
+  $('title').textContent = u || 'Общий чат'; $('list').textContent = '';
+  $('audio').hidden = $('video').hidden = !u;
+  tx({ t: 'history', peer });
+}
+function add(x) {
+  const d = document.createElement('div'), s = document.createElement('small');
+  d.className = 'm' + (x.from === me ? ' me' : ''); d.dataset.id = x.id;
+  s.textContent = x.from + ', ' + new Date(x.at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  if (x.from === me) {
+    const b = document.createElement('button'), at = peer;
+    b.textContent = 'Удалить';
+    b.onclick = () => confirm('Удалить сообщение у всех навсегда?') && tx({ t: 'del', peer: at, id: x.id });
+    s.append(b);
+  }
+  d.append(x.text, s); $('list').append(d); $('list').scrollTop = 1e9;
+}
+$('auth').onsubmit = e => { e.preventDefault(); $('err').textContent = ''; tx({ t: e.submitter?.value || 'login', name: $('name').value, pass: $('pass').value }); $('pass').value = ''; };
+$('send').onsubmit = e => { e.preventDefault(); const text = $('text').value.trim(); if (text && ws.readyState === 1) { tx({ t: 'msg', peer, text }); $('text').value = ''; } };
+$('out').onclick = () => { tx({ t: 'out', token }); peer = ''; stop(); show(false); };
+
+// Звонки (WebRTC): звук и видео идут напрямую между браузерами
+const sig = (c, data) => tx({ t: 'sig', peer: c.with, data: { ...data, id: c.id } });
+function screen(c, text) { $('who').textContent = text; $('call').hidden = false; $('accept').hidden = !c.offer || !!c.pc; }
+async function setup(c) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: c.video });
+  if (call !== c) { stream.getTracks().forEach(t => t.stop()); throw 0; }
+  c.stream = stream; $('local').srcObject = stream;
+  c.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  stream.getTracks().forEach(t => c.pc.addTrack(t, stream));
+  c.pc.onicecandidate = e => e.candidate && sig(c, { type: 'ice', ice: e.candidate });
+  c.pc.ontrack = e => $('remote').srcObject = e.streams[0];
+  c.pc.onconnectionstatechange = () => { if (c.pc.connectionState === 'failed') { alert('Не удалось соединиться. Возможно, нужен TURN-сервер.'); hang(); } };
+}
+function fail(e) { if (e) { alert('Нет доступа к микрофону или камере, либо ошибка соединения.'); hang(); } }
+async function start(video) {
+  if (call) return;
+  const c = call = { id: Math.random().toString(36).slice(2), with: peer, video, queue: [] };
+  screen(c, 'Звоним: ' + peer);
+  try { await setup(c); await c.pc.setLocalDescription(); sig(c, { type: 'offer', sdp: c.pc.localDescription, video }); } catch (e) { fail(e); }
+}
+$('accept').onclick = async () => {
+  const c = call; $('accept').hidden = true;
+  try {
+    await setup(c); await c.pc.setRemoteDescription(c.offer);
+    for (const i of c.queue.splice(0)) await c.pc.addIceCandidate(i);
+    await c.pc.setLocalDescription(); sig(c, { type: 'answer', sdp: c.pc.localDescription }); screen(c, 'Разговор: ' + c.with);
+  } catch (e) { fail(e); }
+};
+async function signal(from, d) {
+  if (d.type === 'offer') {
+    if (call) return tx({ t: 'sig', peer: from, data: { type: 'end', id: d.id } });
+    call = { id: d.id, with: from, video: !!d.video, offer: d.sdp, queue: [] };
+    return screen(call, (d.video ? 'Видеозвонок от ' : 'Звонит ') + from);
+  }
+  const c = call;
+  if (!c || c.id !== d.id || c.with !== from) return;
+  if (d.type === 'end') return stop();
+  if (d.type === 'answer' && c.pc) {
+    await c.pc.setRemoteDescription(d.sdp); screen(c, 'Разговор: ' + from);
+    for (const i of c.queue.splice(0)) await c.pc.addIceCandidate(i);
+  }
+  if (d.type === 'ice') c.pc?.remoteDescription ? c.pc.addIceCandidate(d.ice) : c.queue.push(d.ice);
+}
+function stop() {
+  call?.stream?.getTracks().forEach(t => t.stop()); call?.pc?.close(); call = null;
+  $('remote').srcObject = $('local').srcObject = null; $('call').hidden = true;
+}
+function hang() { if (call) sig(call, { type: 'end' }); stop(); }
+$('hang').onclick = hang; $('audio').onclick = () => start(false); $('video').onclick = () => start(true);
+connect();
+</script></body></html>
